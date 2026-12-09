@@ -97,10 +97,14 @@ export const SALE_FORM_FIELDS = {
       "engine_no",
     ],
   },
-  insurance: { boolean: ["insurance_1_plus_5_year", "insurance_5_year"] },
+  insurance: {
+    boolean: ["insurance_1_plus_5_year", "insurance_5_year"],
+    // ₹, digits only.
+    string: ["insurance_price"],
+  },
   registration: {
     boolean: ["registration"],
-    string: ["registration_no", "application_no"],
+    string: ["registration_no", "application_no", "registration_price"],
   },
   membership: { boolean: ["ew", "amc", "joy_club", "rsa"] },
   accessories: { boolean: ACCESSORY_KEYS },
@@ -137,7 +141,7 @@ export interface ISaleForm extends Document {
   application: Record<string, string>;
   customer: Record<string, string>;
   vehicle: Record<string, string>;
-  insurance: Record<string, boolean>;
+  insurance: Record<string, string | boolean>;
   registration: Record<string, string | boolean>;
   membership: Record<string, boolean>;
   accessories: Record<string, boolean>;

@@ -77,7 +77,7 @@ function sanitizeBody(body: any): Record<string, string | boolean> {
 /** Digits-only / upper-case-alphanumeric clean-up, so a pasted "ME4JK44 0LTW 115 627"
  *  or "9876 543 210" is stored without separators. */
 function normaliseFormats(out: Record<string, string | boolean>) {
-  for (const k of ["customer.mobile_no", "customer.pin_code", "vehicle.ex_showroom_price", "vehicle.cc", "finance.total_price"])
+  for (const k of ["customer.mobile_no", "customer.pin_code", "vehicle.ex_showroom_price", "vehicle.cc", "finance.total_price", "insurance.insurance_price", "registration.registration_price"])
     if (typeof out[k] === "string") out[k] = (out[k] as string).replace(/\D/g, "");
   for (const k of Object.keys(out))
     if (k.startsWith("accessory_prices.") && typeof out[k] === "string") out[k] = (out[k] as string).replace(/\D/g, "");
@@ -96,6 +96,8 @@ const FORMAT_RULES: [path: string, rx: RegExp, message: string][] = [
     /^\d{1,5}$/,
     `${ACCESSORY_LABELS[k]} price can be at most 5 digits`,
   ]),
+  ["insurance.insurance_price", /^\d{1,7}$/, "Insurance price can be at most 7 digits"],
+  ["registration.registration_price", /^\d{1,7}$/, "Registration price can be at most 7 digits"],
   ["finance.total_price", /^\d{1,8}$/, "Total price can be at most 8 digits"],
   ["vehicle.cc", /^\d{2,4}$/, "Engine CC must be 2 to 4 digits"],
   ["vehicle.frame_no", /^[A-HJ-NPR-Z0-9]{17}$/, "Frame number must be 17 letters/digits (no I, O or Q)"],
@@ -421,9 +423,14 @@ export const financeReviewSaleForm = asyncHandler(async (req: Request, res: Resp
 
   let stockOutcome: string | undefined;
   if (action === "approve") {
-    const amount = Number(downPaymentAmount);
-    if (downPaymentAmount === "" || downPaymentAmount == null || !Number.isFinite(amount) || amount < 0)
-      fail(res, 400, "Enter the down payment amount (0 or more)");
+    // A cash sale has no down payment — nothing to enter or validate.
+    const isCash = form.get("finance.finance_or_cash") === "Cash";
+    const amount = isCash ? undefined : Number(downPaymentAmount);
+    if (amount !== undefined) {
+      if (downPaymentAmount === "" || downPaymentAmount == null || !Number.isFinite(amount) || amount < 0)
+        fail(res, 400, "Enter the down payment amount (0 or more)");
+      if (amount > 999999) fail(res, 400, "Down payment can be at most 6 digits (₹9,99,999)");
+    }
 
     // First approval only: an amendment of the down payment must not re-register
     // the customer or touch stock again.
@@ -471,6 +478,7 @@ export const financeReviewSaleForm = asyncHandler(async (req: Request, res: Resp
       formId: String(form._id),
       customerName: form.get("customer.name"),
       outcome: action === "approve" ? "approved" : "returned",
+      remarks: note,
     }),
   ).catch((err) => logger.error(`saleForm review notify failed: ${err}`));
 
@@ -603,6 +611,26 @@ export const verifyCustomerOtp = asyncHandler(async (req: Request, res: Response
 
   const phone = String(form.get("customer.mobile_no") ?? "");
   if (!/^[6-9]\d{9}$/.test(phone)) fail(res, 400, "The form has no valid customer mobile number");
+
+  // Development shortcut: skips the SMS. Only when the server itself runs with
+  // NODE_ENV=development (set explicitly in its .env) — an unset or production
+  // value refuses, so a deployed revision can't be talked into it by the client.
+  if (req.body?.devBypass === true) {
+    if (process.env.NODE_ENV !== "development") fail(res, 403, "OTP bypass is only available in development");
+    const now = new Date();
+    form.customerOtp = {
+      verifiedAt: now,
+      verifiedPhone: phone,
+      expiresAt: new Date(now.getTime() + SIGNATURE_TTL_MS),
+    };
+    await form.save();
+    res.status(200).json({
+      success: true,
+      message: "Customer verified (development bypass)",
+      data: { verifiedAt: now, expiresAt: form.customerOtp.expiresAt },
+    });
+    return;
+  }
 
   const idToken = String(req.body?.idToken ?? "");
   if (!idToken) fail(res, 400, "Missing verification token");
@@ -800,6 +828,8 @@ export const exportSalesRecords = asyncHandler(async (req: Request, res: Respons
     ["Frame no", (f) => f.vehicle?.frame_no],
     ["Engine no", (f) => f.vehicle?.engine_no],
     ["Ex-showroom price", (f) => f.vehicle?.ex_showroom_price],
+    ["Insurance price", (f) => f.insurance?.insurance_price],
+    ["Registration price", (f) => f.registration?.registration_price],
     [
       "Accessories",
       (f) => accessoryLines(f).map((a) => (a.price ? `${a.name} ₹${a.price}` : a.name)).join("; "),
